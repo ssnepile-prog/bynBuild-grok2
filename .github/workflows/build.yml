@@ -1,0 +1,80 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+
+      - name: Prepare project
+        run: |
+          # Ensure clean name
+          sed -i 's/^name: .*/name: hisense_gamepad_tv/' pubspec.yaml
+          # Remove any previous android if present (should not)
+          rm -rf android ios web macos linux windows test
+
+      - name: Create Android platform
+        run: |
+          flutter create --platforms=android --project-name hisense_gamepad_tv .
+          rm -rf test
+
+      - name: Copy custom native code and patch
+        run: |
+          GENERATED_MAIN=$(find android -name MainActivity.kt | head -1)
+          if [ -n "$GENERATED_MAIN" ]; then
+            GENERATED_PKG=$(dirname "$GENERATED_MAIN")
+            cp native/android/app/src/main/kotlin/com/hisense/gamepad/MainActivity.kt "$GENERATED_MAIN"
+            PKG=$(echo "$GENERATED_PKG" | sed 's|.*/kotlin/||' | tr '/' '.')
+            sed -i "s/package com.hisense.gamepad/package $PKG/" "$GENERATED_MAIN"
+            echo "Patched MainActivity package to $PKG"
+          else
+            echo "MainActivity not found"
+            find android -type f
+            exit 1
+          fi
+          # minSdk
+          for f in android/app/build.gradle android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/minSdk = [0-9]*/minSdk = 28/' "$f" || true
+              sed -i 's/minSdkVersion [0-9]*/minSdkVersion 28/' "$f" || true
+            fi
+          done
+
+      - name: Patch AndroidManifest for permissions
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          for perm in BLUETOOTH BLUETOOTH_ADMIN BLUETOOTH_CONNECT BLUETOOTH_SCAN ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION INTERNET; do
+            if ! grep -q "android.permission.$perm" "$MANIFEST"; then
+              sed -i "/<manifest /a\    <uses-permission android:name=\"android.permission.$perm\" />" "$MANIFEST"
+            fi
+          done
+          cat "$MANIFEST" | head -40
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: build/app/outputs/flutter-apk/app-release.apk
